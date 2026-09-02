@@ -1,5 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import "./App.css";
+import WebXRAR from "./components/WebXRAR";
+import { findCampusPlant } from "./data/campusPlants";
 
 function App() {
   const [discoveryPreviousScreen, setDiscoveryPreviousScreen] = useState("home");
@@ -30,7 +32,11 @@ function App() {
     },
   ]);
   const [chatInput, setChatInput] = useState("");
-  
+  const [arCapability, setArCapability] = useState("checking"); // "checking" | "webxr" | "fallback"
+  const [arTapPoint, setArTapPoint] = useState(null);
+const [cameraError, setCameraError] = useState(null);
+const videoRef = useRef(null);
+const streamRef = useRef(null);
   const [discoveries, setDiscoveries] = useState([
   {
     id: 1,
@@ -69,7 +75,38 @@ function App() {
     user: "FloraLens User",
   },
 ]);
+useEffect(() => {
+  if (screen !== "ar") return;
 
+  setArTapPoint(null);
+  setCameraError(null);
+  setArCapability("checking");
+
+  if (navigator.xr && navigator.xr.isSessionSupported) {
+    navigator.xr.isSessionSupported("immersive-ar").then((supported) => {
+      setArCapability(supported ? "webxr" : "fallback");
+    }).catch(() => setArCapability("fallback"));
+  } else {
+    setArCapability("fallback");
+  }
+}, [screen]);
+useEffect(() => {
+  if (screen === "ar" && arCapability === "fallback") {
+    navigator.mediaDevices
+      .getUserMedia({ video: { facingMode: "environment" }, audio: false })
+      .then((stream) => {
+        streamRef.current = stream;
+        if (videoRef.current) videoRef.current.srcObject = stream;
+      })
+      .catch(() => setCameraError("Camera access is needed for AR mode. Please allow camera permissions."));
+  }
+  return () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+  };
+}, [screen, arCapability]);
  
 
   // ================= HOME SCREEN =================
@@ -365,15 +402,22 @@ const propagationMethods = details.propagation_methods || [];
 
 const watering = details.watering || null;
 
+const campusMatch = findCampusPlant(suggestion.name);
+
 const plantData = {
-  name: commonNames[0] || suggestion.name,
+  name: campusMatch?.commonName || commonNames[0] || suggestion.name,
   scientificName: suggestion.name,
 
-  status: "AI identification complete",
+  status: campusMatch ? campusMatch.nativeStatus : "AI identification complete",
 
-  // Plant.id does not provide conservation status here
-  conservation: "Not provided by Plant.id",
+  conservation: campusMatch
+    ? campusMatch.conservation
+    : "Not in campus database yet",
 
+  isCampusSpecies: !!campusMatch,
+  ecologicalNote: campusMatch?.ecologicalNote || "",
+  region: campusMatch?.region || "",
+  
   confidence: `${Math.round(suggestion.probability * 100)}%`,
 
   // Real information from Plant.id
@@ -517,7 +561,11 @@ const plantData = {
               <p>Medicinal</p>
             </div>
           </div>
-
+        {identifiedPlant?.isCampusSpecies && (
+  <div className="campus-species-badge">
+    🌿 Recognized campus species — {identifiedPlant.region}
+  </div>
+)}
           <button 
             className="primary-action" 
             onClick={() => {
@@ -546,9 +594,15 @@ const plantData = {
             📸 Share Discovery
           </button>
 
-          <button className="secondary-action">
-            🥽 Explore in AR
-          </button>
+          <button
+  className="secondary-action"
+  onClick={() => {
+    setSelectedDiscovery(identifiedPlant);
+    setScreen("ar");
+  }}
+>
+  🥽 Explore in AR
+</button>
 
           
 
@@ -771,6 +825,118 @@ if (screen === "explore") {
     </div>
   );
 }
+
+// ================= AR VIEW SCREEN =================
+
+if (screen === "ar") {
+  const arPlant = selectedDiscovery || identifiedPlant;
+
+  if (arCapability === "checking") {
+    return (
+      <div className="app ar-checking">
+        <div className="loading-circle">🌿</div>
+        <p>Checking AR capability...</p>
+      </div>
+    );
+  }
+
+  if (arCapability === "webxr") {
+    return (
+      <WebXRAR
+        plant={arPlant}
+        onExit={(needsFallback) => {
+          if (needsFallback) {
+            setArCapability("fallback");
+          } else {
+            setScreen(previousScreen === "ar" ? "home" : (selectedDiscovery ? "discoveryDetails" : "result"));
+          }
+        }}
+      />
+    );
+  }
+
+  const handleVideoTap = (e) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / rect.width) * 100;
+    const y = ((e.clientY - rect.top) / rect.height) * 100;
+    setArTapPoint({ x, y });
+  };
+
+  return (
+    <div className="app ar-page">
+      <div className="ar-header">
+        <button className="back-button" onClick={() => setScreen(selectedDiscovery ? "discoveryDetails" : "result")}>
+          ←
+        </button>
+        <h2>AR Explorer</h2>
+        <div className="header-space"></div>
+      </div>
+
+      <div className="ar-camera-container" onClick={handleVideoTap}>
+        {cameraError ? (
+          <div className="ar-error">
+            <div className="ar-error-icon">📷</div>
+            <p>{cameraError}</p>
+          </div>
+        ) : (
+          <video ref={videoRef} autoPlay playsInline muted className="ar-video" />
+        )}
+
+        {!arTapPoint && !cameraError && (
+          <div className="ar-hint">
+            <div className="ar-hint-reticle">🎯</div>
+            <p>Point at the plant and tap to identify</p>
+          </div>
+        )}
+
+        {arTapPoint && (
+          <>
+            <div className="ar-reticle" style={{ left: `${arTapPoint.x}%`, top: `${arTapPoint.y}%` }}>
+              <div className="ar-reticle-ring"></div>
+              <div className="ar-reticle-dot"></div>
+            </div>
+
+            <div
+              className="ar-info-card"
+              style={{
+                left: `${Math.min(arTapPoint.x, 70)}%`,
+                top: `${Math.min(arTapPoint.y + 8, 65)}%`,
+              }}
+            >
+              <div className="ar-info-card-header">
+                <span className="ar-badge">🌿 AR Scan</span>
+              </div>
+              <h3>{arPlant?.name || "Unknown Plant"}</h3>
+              <p className="ar-scientific">{arPlant?.scientificName}</p>
+              <div className="ar-info-rows">
+                <div><span>🛡️ Conservation</span><strong>{arPlant?.conservation || "Not evaluated"}</strong></div>
+                <div><span>🌍 Status</span><strong>{arPlant?.status || "Unknown"}</strong></div>
+                {arPlant?.taxonomy?.family && (
+                  <div><span>🔬 Family</span><strong>{arPlant.taxonomy.family}</strong></div>
+                )}
+              </div>
+              <button
+                className="ar-details-link"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setDetailsPreviousScreen("ar");
+                  setScreen("details");
+                }}
+              >
+                View Full Details →
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className="ar-footer">
+        <p>🥽 Move your phone to explore the plant in its environment</p>
+      </div>
+    </div>
+  );
+}
+
 // ================= DISCOVERY DETAILS SCREEN =================
 
 if (screen === "discoveryDetails" && selectedDiscovery) {
