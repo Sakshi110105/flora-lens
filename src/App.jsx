@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import "./App.css";
 import WebXRAR from "./components/WebXRAR";
 import { findCampusPlant } from "./data/campusPlants";
@@ -92,12 +92,23 @@ function App() {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
 
-  const [discoveries, setDiscoveries] = useState([
+  const [discoveries, setDiscoveries] = useState(() => {
+  try {
+    const savedDiscoveries = localStorage.getItem("floraLensDiscoveries");
+
+    if (savedDiscoveries !== null) {
+      return JSON.parse(savedDiscoveries);
+    }
+  } catch (error) {
+    console.error("Error loading plant discoveries:", error);
+  }
+
+  return [
     {
       id: 1,
       name: "Neem",
       scientificName: "Azadirachta indica",
-      image: "https://images.unsplash.com/photo-1599599810694-b5b37304c041",
+      image: "https://images.unsplash.com/photo-1518531933037-91b2f5f229cc?w=600",
       status: "Native",
       conservation: "Least Concern",
       location: "Near VIT Campus",
@@ -126,7 +137,18 @@ function App() {
       date: "2 days ago",
       user: "FloraLens User",
     },
-  ]);
+  ];
+});
+useEffect(() => {
+  try {
+    localStorage.setItem(
+      "floraLensDiscoveries",
+      JSON.stringify(discoveries)
+    );
+  } catch (error) {
+    console.error("Error saving plant discoveries:", error);
+  }
+}, [discoveries]);
 
   // ===== AR capability + camera effects (teammate's AR feature) =====
   useEffect(() => {
